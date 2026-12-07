@@ -20,7 +20,7 @@
 # ============================================================
 set -uo pipefail
 
-VERSION="1.4.1"
+VERSION="1.4.2"
 HTTP_TIMEOUT="${HTTP_TIMEOUT:-4}"
 
 if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
@@ -1097,6 +1097,14 @@ wbm_verify() {
   local st; st=$(unit_state "$WBM_SVC")
   if [[ "$st" == "active" ]]; then ok "systemd $WBM_SVC 运行中"; else bad "$WBM_SVC 状态 $st"; okall=1; fi
   local cst; cst=$(container_state workbuddy2api)
+  # 1.4.2：容器刚重建时是 running/starting，立刻就判失败会误报「更新后状态不正常」
+  # 并弹回滚询问。给它一点自检时间（最多等到 wait_s）。
+  local _i
+  for _i in $(seq 1 $((wait_s / 2))); do
+    [[ "$cst" == "running/starting" ]] || break
+    sleep 2
+    cst=$(container_state workbuddy2api)
+  done
   case "$cst" in
     running/healthy|running) ok "上游容器 $cst" ;;
     *) bad "上游容器 $cst"; okall=1 ;;
@@ -1130,8 +1138,11 @@ update_detached() { # $1=target $2=快照目录 → 输出单元名
         [ -n "$WBM_UPD_PKG" ] && export WB_UPDATE_PACKAGE="$WBM_UPD_PKG"
         [ -n "$WBM_UPD_PKG_SHA" ] && export WB_UPDATE_PACKAGE_SHA256="$WBM_UPD_PKG_SHA"
         cd "$WBM_UPD_DIR" || exit 1
+        # 1.4.2：PIPESTATUS 在本单元里取到空值，导致「更新成功但 unit 判 failed」
+        # 报 exit: : numeric argument required。改用 pipefail + $?，取不到值也不会踩空。
+        set -o pipefail
         ./venv/bin/python deploy/update.py --target "$WBM_UPD_TARGET" 2>&1 | tee -a "$WBM_UPD_LOG"
-        exit "${PIPESTATUS[0]}"
+        exit $?
       ' >/dev/null 2>&1 || return 1
   printf '%s' "$unit"
 }
@@ -1243,6 +1254,14 @@ update_run() {
   fi
 
   head1 "2/3 执行官方更新器"
+  # 1.4.2：update.py 从**环境变量**读 WB_GITHUB_MIRROR，只 source 不 export 的话
+  # 子进程看不见，会退化成直连 github.com —— 这正是一更新就超时失败的原因。
+  if [[ -f "$WBM_DIR/.env" ]]; then
+    set -a
+    # shellcheck disable=SC1090,SC1091
+    . "$WBM_DIR/.env"
+    set +a
+  fi
   if [[ -n "$offline" ]]; then
     export WB_UPDATE_PACKAGE="$offline"
     export WB_UPDATE_PACKAGE_SHA256="${WB_UPDATE_PACKAGE_SHA256:-}"

@@ -5,7 +5,7 @@
 给「`systemctl` 看得见一半、`docker ps` 看得见另一半、nginx 还偏偏不归 systemd」的服务器用。
 
 ```
-════ srvmenu 1.4.1  ·  myserver  ·  2026-11-05 15:50:02 ══
+════ srvmenu 1.4.2  ·  myserver  ·  2026-11-05 15:50:02 ══
   ── 查看 ────────────────────────────────────────
    1) 运行概览           2) 服务清单
    3) 健康检查           4) 端口占用
@@ -171,7 +171,7 @@ srvmenu update status     # 最近一次更新的进度 + 校验结果
 srvmenu update run --target=both --yes --detach
 ```
 
-后台执行会先 `source` 安装目录的 `.env`，这样 `WB_GITHUB_MIRROR` 才生效；不加载时下载会退化成直连 GitHub，慢到四五分钟。跑完用 `srvmenu update status` 看结果。
+前台和后台执行都会 `set -a` + `source` 安装目录的 `.env`（v1.4.2 起前台也补上了），这样 `WB_GITHUB_MIRROR` 才会真正传给更新器；不加载时下载会退化成直连 GitHub，慢到四五分钟甚至超时。跑完用 `srvmenu update status` 看结果。
 
 ### 离线升级包（菜单 18 / 19）：下载卡住或服务器不通 GitHub 时
 
@@ -221,8 +221,10 @@ srvmenu update local --yes --target=both
 国内容易卡在拉包，建议在安装目录 `.env` 里配镜像（面板「设置 → 系统 → GitHub 镜像加速」同理）：
 
 ```dotenv
-WB_GITHUB_MIRROR=https://gh-proxy.com/
+WB_GITHUB_MIRROR=https://ghfast.top/
 ```
+
+镜像要用实测快的那条：同一台机器上 `ghfast.top` 能到 180 KB/s 左右，`gh-proxy.com` 有时只有 30~40 KB/s，9 MB 的包正好卡在会超时的边缘。换镜像后建议先 `srvmenu update fetch` 试拉一次。
 
 ## 安全设计
 

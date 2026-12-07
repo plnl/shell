@@ -1,5 +1,19 @@
 # 变更日志
 
+## v1.4.2
+
+**修三个「更新明明成功却报失败」的坑**
+
+- 前台 `update run` 没把 `.env` 里的变量 **export** 给子进程：`update.py` 只认环境变量，
+  于是 `WB_GITHUB_MIRROR` 形同虚设，每次更新都退化成直连 `github.com` → 大包必然超时
+  - 现在执行更新器前 `set -a` + source `.env`，镜像真正生效（实测 9.2 MB 包 31 秒下完）
+  - 后台单元那条路本来就有 `set -a`，这次只补了前台
+- 后台单元 `exit "${PIPESTATUS[0]}"` 取到空值，报 `exit: : numeric argument required`，
+  systemd 把「更新已完成」的单元判成 `failed`
+  - 改用 `set -o pipefail` + `exit $?`，取不到值也不会踩空
+- 校验时容器刚重建还是 `running/starting` 就判失败，误报「更新后状态不正常」并弹回滚询问
+  - 现在会等它自检完成（最多 `wait_s` 秒）再下结论
+
 ## v1.4.1
 
 **健康检查的站点 HTTPS 改成可配置，脚本里不再硬编码域名**

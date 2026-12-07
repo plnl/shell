@@ -20,7 +20,7 @@
 # ============================================================
 set -uo pipefail
 
-VERSION="1.4.2"
+VERSION="1.4.3"
 HTTP_TIMEOUT="${HTTP_TIMEOUT:-4}"
 
 if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
@@ -638,13 +638,17 @@ srvmenu ${VERSION} —— 本机运维菜单
                                     后台跑（管理器重启不打断，适合正走它网关时）
   srvmenu update status             看最近一次更新的进度与校验结果
   srvmenu update link               列出下载链接、上传目录与发布页 sha256（留档）
-  srvmenu update fetch              服务器端走镜像下载离线包并校验（省掉手动上传）
+  srvmenu update fetch              服务器端走代理/镜像下载离线包并校验（省掉手动上传）
+  srvmenu update auto [--target=both]
+                                    一键：下载 + 官方 sha256 校验 + 离线安装（菜单 20）
+                                    用的是自建代理，9 MB 包通常几秒到几十秒
   srvmenu update local [包路径]     校验本地包后用官方更新器离线更新（默认后台执行）
         没有 .meta 时自动向发布页查询同名同大小包的官方 sha256，查到会补写 .meta
         --sha256=<hex>             手工指定摘要（覆盖自动查询）
         --dry-run                  只校验不安装
         --target=both|manager|upstream   --yes   --foreground（默认后台）
   离线包目录 /root/wbm-packages（可用 WBM_PKG_DIR 改）；同名 .meta 存官方摘要
+  下载通道优先级：WB_GH_PROXY（+WB_GH_TOKEN）> WB_GITHUB_MIRROR > 直连
   srvmenu update points             列出回滚点
   srvmenu update rollback [时间戳]  回到某个回滚点
   srvmenu update snapshot           只打快照不更新（更新前手动留点）
@@ -774,10 +778,12 @@ EOF
   printf '  官方摘要  sha256:%s\n' "${digest:-（本 Release 未提供）}"
   printf '  直连      %s\n' "$url"
   printf '  镜像      %s\n' "$mirror/$url"
+  local dl; dl=$(wbm_dl_url "$url")
+  [[ -n "$(wbm_env WB_GH_PROXY)" ]] && printf '  自建代理  %s\n' "$dl"
   echo
-  printf '  ① 本机下载（镜像通常快得多）\n'
+  printf '  ① 本机下载（服务器能拉就直接用菜单 20，最快）\n'
   printf '     curl -fL -o %s \\\n' "$name"
-  printf "       '%s'\n" "$mirror/$url"
+  printf "       '%s'\n" "$dl"
   printf '  ② 本机核对（macOS 用 shasum -a 256）\n'
   printf '     sha256sum %s      # 应等于 %s\n' "$name" "$digest"
   printf '  ③ 上传到服务器（目录已建好）\n'
@@ -788,17 +794,19 @@ EOF
   dim "想让服务器自己拉：srvmenu update fetch  （走镜像下载，仍先校验）"
 }
 
-update_fetch() { # 服务器端经镜像下载到包目录（省掉手动 scp），下载后立刻校验
+update_fetch() { # 服务器端经自建代理/镜像下载到包目录（省掉手动 scp），下载后立刻校验
   need_root || { bad "需要 root（sudo srvmenu）"; return 1; }
-  head1 "下载离线升级包（走镜像）"
-  local rel tag name size digest url mirror meta pkg
+  head1 "下载离线升级包（走代理/镜像）"
+  local rel tag name size digest url mirror meta pkg dl m2
   if ! rel=$(wbm_pkg_release); then bad "取不到 Release 信息"; return 1; fi
   tag=$(printf '%s\n' "$rel" | sed -n 1p)
   name=$(printf '%s\n' "$rel" | sed -n 2p)
   size=$(printf '%s\n' "$rel" | sed -n 3p)
   digest=$(printf '%s\n' "$rel" | sed -n 4p)
   url=$(printf '%s\n' "$rel" | sed -n 5p)
-  mirror=$(wbm_env WB_GITHUB_MIRROR); mirror="${mirror:-https://gh-proxy.com/}"; mirror="${mirror%/}"
+  # 清单里只留「不带 token」的基地址，避免把凭据写进 .meta
+  mirror=$(wbm_env WB_GH_PROXY); mirror="${mirror:-$(wbm_env WB_GITHUB_MIRROR)}"
+  mirror="${mirror:-https://gh-proxy.com/}"; mirror="${mirror%/}"
 
   mkdir -p "$WBM_PKG_DIR" && chmod 700 "$WBM_PKG_DIR"
   meta="$WBM_PKG_DIR/$name.meta"
@@ -813,14 +821,24 @@ FETCHED='$(date '+%F %T')'
 EOF
   chmod 600 "$meta"
   pkg="$WBM_PKG_DIR/$name"
+  WBM_FETCHED_PKG="$pkg"
   printf '  目标      %s  （%s，%s 字节）\n' "$pkg" "$tag" "$size"
+  printf '  通道      %s\n' "$(wbm_dl_channel)"
   if [[ -f "$pkg" ]] && wbm_pkg_verify "$pkg" >/dev/null 2>&1; then
     ok "本地已有校验通过的同版本包，跳过下载"; return 0
   fi
-  dim "下载：$mirror/$url"
-  if ! curl -fL --retry 2 --max-time 300 -o "$pkg.part" "$mirror/$url" 2>/dev/null; then
-    warn "镜像失败，回退直连"; rm -f "$pkg.part"
-    curl -fL --retry 2 --max-time 300 -o "$pkg.part" "$url" || { bad "下载失败"; return 1; }
+  dl=$(wbm_dl_url "$url")
+  local tok dl_show; tok=$(wbm_env WB_GH_TOKEN); dl_show="$dl"
+  [[ -n "$tok" ]] && dl_show="${dl//$tok/***}"
+  dim "下载：$dl_show"
+  if ! curl -fL --retry 2 --max-time 300 -o "$pkg.part" "$dl" 2>/dev/null; then
+    rm -f "$pkg.part"
+    m2=$(wbm_env WB_GITHUB_MIRROR); m2="${m2:-https://gh-proxy.com/}"; m2="${m2%/}"
+    warn "首选通道失败，回退公共镜像 $m2"
+    if ! curl -fL --retry 2 --max-time 300 -o "$pkg.part" "$m2/$url" 2>/dev/null; then
+      rm -f "$pkg.part"; warn "公共镜像也失败，回退直连"
+      curl -fL --retry 2 --max-time 300 -o "$pkg.part" "$url" || { bad "下载失败"; return 1; }
+    fi
   fi
   mv -f "$pkg.part" "$pkg"
   if wbm_pkg_verify "$pkg"; then ok "包已就位：$pkg"; else bad "下载到的包校验不通过，已保留文件供排查"; return 1; fi
@@ -965,10 +983,56 @@ update_local() { # 19) 校验本地包 → 快照 → 官方更新器（不联�
   update_run
 }
 
+# 20) 一键更新：自建代理下载 → 官方摘要校验 → 离线安装
+# 为什么不让 update.py 自己下：它只支持「前缀型」镜像（URL 里不允许带 query），
+# 自建代理是 ?auth_token=... 形式，所以由本脚本拉包，再当离线包喂给它。
+update_auto() {
+  need_root || { bad "需要 root（sudo srvmenu）"; return 1; }
+  local target="both" pkg
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --target=*) target="${1#*=}" ;;
+      -*) bad "未知参数：$1"; return 1 ;;
+    esac
+    shift
+  done
+  WBM_FETCHED_PKG=""
+  update_fetch || { bad "下载或校验没通过，系统未改动"; return 1; }
+  pkg="${WBM_FETCHED_PKG:-}"
+  [[ -n "$pkg" && -f "$pkg" ]] || { bad "没拿到可用的包"; return 1; }
+  echo
+  update_local "$pkg" --yes --target="$target"
+}
+
 wbm_version_raw() { tr -d '[:space:]' < "$WBM_DIR/.version" 2>/dev/null; }
 wbm_env() { # 从 .env 取一个键，取不到就静默返回空
   [[ -f "$WBM_DIR/.env" ]] || return 0
   sed -n "s/^$1=//p" "$WBM_DIR/.env" | head -1
+}
+
+# 1.4.3：自建 GitHub 代理（优先于公共镜像）
+#   WB_GH_PROXY=http://1.2.3.4:7210
+#   WB_GH_TOKEN=xxxx              # 代理要求 ?auth_token=<token>
+# 下载地址形如  <proxy>/<github 原始 URL>?auth_token=<token>
+wbm_dl_url() { # $1=官方 URL → 实际下载地址
+  local url="$1" proxy tok mirror
+  proxy=$(wbm_env WB_GH_PROXY); proxy="${proxy%/}"
+  tok=$(wbm_env WB_GH_TOKEN)
+  if [[ -n "$proxy" ]]; then
+    if [[ -n "$tok" ]]; then printf '%s/%s?auth_token=%s' "$proxy" "$url" "$tok"
+    else printf '%s/%s' "$proxy" "$url"; fi
+    return 0
+  fi
+  mirror=$(wbm_env WB_GITHUB_MIRROR); mirror="${mirror:-https://gh-proxy.com/}"; mirror="${mirror%/}"
+  printf '%s/%s' "$mirror" "$url"
+}
+
+wbm_dl_channel() { # 当前下载通道名字
+  local proxy
+  proxy=$(wbm_env WB_GH_PROXY)
+  if [[ -n "$proxy" ]]; then printf '自建代理 %s' "${proxy%/}"; else
+    printf '公共镜像 %s' "$(wbm_env WB_GITHUB_MIRROR)"
+  fi
 }
 
 gh_get() { # GitHub API 路径，直连失败自动走镜像
@@ -1396,8 +1460,9 @@ main_menu() {
   14) 检查更新          15) 执行更新（自动快照）
   16) 回滚到更新点      17) 回滚点列表
   18) 离线包链接/上传   19) 用本地包更新（不联网）
+  20) 一键更新（自建代理：下载+校验+安装）
   ── 其他 ────────────────────────────────────────
-  20) 帮助
+  21) 帮助
    0) 退出
 EOF
     printf '请选择: '
@@ -1422,7 +1487,8 @@ EOF
       17) update_points ;;
       18) update_link ;;
       19) update_local ;;
-      20) usage ;;
+      20) update_auto ;;
+      21) usage ;;
       0|q|quit|exit) return 0 ;;
       *) warn "无效选项：$c" ;;
     esac
@@ -1491,6 +1557,9 @@ case "${1:-}" in
       local|offline)
         shift 2
         update_local "$@" ;;
+      auto|onekey)
+        shift 2
+        update_auto "$@" ;;
       points)   update_points ;;
       rollback)
         if [[ -n "${3:-}" ]]; then
@@ -1504,7 +1573,7 @@ case "${1:-}" in
         if wbm_snapshot "$WBM_SNAP_ROOT/$ts" "$ts"; then
           ok "快照完成：$WBM_SNAP_ROOT/$ts"
         else bad "快照失败"; exit 1; fi ;;
-      *) bad "用法: srvmenu update check|run|rollback [时间戳]|points|snapshot"; exit 1 ;;
+      *) bad "用法: srvmenu update check|run|auto|fetch|local|rollback [时间戳]|points|status|snapshot"; exit 1 ;;
     esac ;;
   *) bad "未知参数：$1（试试 srvmenu help）"; exit 1 ;;
 esac

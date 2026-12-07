@@ -5,7 +5,7 @@
 给「`systemctl` 看得见一半、`docker ps` 看得见另一半、nginx 还偏偏不归 systemd」的服务器用。
 
 ```
-════ srvmenu 1.4.2  ·  myserver  ·  2026-11-05 15:50:02 ══
+════ srvmenu 1.4.3  ·  myserver  ·  2026-11-05 15:50:02 ══
   ── 查看 ────────────────────────────────────────
    1) 运行概览           2) 服务清单
    3) 健康检查           4) 端口占用
@@ -225,6 +225,35 @@ WB_GITHUB_MIRROR=https://ghfast.top/
 ```
 
 镜像要用实测快的那条：同一台机器上 `ghfast.top` 能到 180 KB/s 左右，`gh-proxy.com` 有时只有 30~40 KB/s，9 MB 的包正好卡在会超时的边缘。换镜像后建议先 `srvmenu update fetch` 试拉一次。
+
+### 自建代理（更快，走菜单 20）
+
+如果有自己的 GitHub 反代（形如 `<proxy>/<github URL>?auth_token=<token>`，常见于只放行自己 IP 的小反代），
+在 `.env` 里加两项即可，**优先级高于 `WB_GITHUB_MIRROR`**：
+
+```dotenv
+WB_GH_PROXY=http://1.2.3.4:7210
+WB_GH_TOKEN=xxxxxxxx
+```
+
+之后：
+
+- 菜单 **20) 一键更新（自建代理）**，或 `srvmenu update auto` ——
+  下载 → 官方 sha256 校验 → 快照 → 离线安装 → 校验结果，一条命令到底
+- `srvmenu update fetch` 也会优先用它，失败自动回退公共镜像、再回退直连
+
+为什么不让 `update.py` 自己去拉：它只接受「前缀型」镜像（URL 里不允许带 query），
+而自建代理靠 `?auth_token=` 鉴权。所以 `srvmenu` 自己拉包，再以离线包形式喂给官方更新器，
+校验强度不变（仍以发布页 digest 为准），只是把「下载」这一步挪到了脚本里。
+
+顺手可以在 `~/.bashrc` 加个下载函数，临时拉别的东西也走这个代理：
+
+```bash
+GH_MIRROR="http://1.2.3.4:7210"
+GH_TOKEN="xxxxxxxx"
+ghdl() { curl -fL --retry 3 -O "${GH_MIRROR}/$1?auth_token=${GH_TOKEN}"; }
+# 用法：ghdl https://github.com/xxx/yyy/releases/download/v1/a.tar.gz
+```
 
 ## 安全设计
 

@@ -1,5 +1,20 @@
 # 变更日志
 
+## v1.4.3
+
+**新增菜单 20「一键更新」：走自建 GitHub 代理，下载+校验+安装一条命令**
+
+- 新增 `WB_GH_PROXY` + `WB_GH_TOKEN`（写在安装目录 `.env`）：下载地址拼成
+  `<proxy>/<github URL>?auth_token=<token>`，优先级高于 `WB_GITHUB_MIRROR`
+- 为什么不让 `update.py` 自己下自建代理：它只接受「前缀型」镜像（URL 不允许带 query，
+  `normalize_mirror` 会直接丢弃），而自建代理是 `?auth_token=` 形式。所以由本脚本拉包，
+  再作为离线包（`WB_UPDATE_PACKAGE`）交给官方更新器——校验强度不变，仍以发布页 sha256 为准
+- `srvmenu update auto`（菜单 20）= `update fetch` + `update local --yes`，先快照后安装，
+  失败可回滚；下载失败时不会碰到正在跑的服务
+- `update fetch` 的通道优先级：自建代理 → 公共镜像 → 直连；终端里 token 显示为 `***`
+- `.meta` 的 `MIRROR` 只记不带 token 的基地址，凭据不落盘到清单
+- 实测：9.18 MB 包自建代理 **1.5 秒**下完并校验通过（公共镜像约 70 秒）
+
 ## v1.4.2
 
 **修三个「更新明明成功却报失败」的坑**
